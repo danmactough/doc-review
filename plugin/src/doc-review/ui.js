@@ -11,12 +11,12 @@ function escapeForInlineScript(value) {
   return value.replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/&/g, "\\u0026");
 }
 
-export function buildDocReviewHtml({ originalContent, docPath, filename }) {
+export function buildDocReviewHtml({ originalContent, docPath, filename, settings }) {
   const templateHtml = readFileSync(join(webDir, "doc-review.html"), "utf8");
   const appJs = readFileSync(join(webDir, "doc-review-app.js"), "utf8");
 
   const payload = escapeForInlineScript(
-    JSON.stringify({ originalContent, docPath, filename })
+    JSON.stringify({ originalContent, docPath, filename, settings })
   );
 
   return templateHtml

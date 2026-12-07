@@ -7,6 +7,7 @@ const state = {
   editedContent: null,
   docPath: reviewData.docPath || "",
   filename: reviewData.filename || "",
+  theme: reviewData.settings?.theme || "system",
 
   overallComments: [],
   selectionComments: [],
@@ -38,9 +39,14 @@ const commentCountEl = document.getElementById("comment-count");
 const diffModal = document.getElementById("diff-modal");
 const diffContent = document.getElementById("diff-content");
 const closeDiffModal = document.getElementById("close-diff-modal");
+const settingsButton = document.getElementById("settings-button");
+const settingsModal = document.getElementById("settings-modal");
+const closeSettingsModal = document.getElementById("close-settings-modal");
+const themeInputs = document.querySelectorAll('input[name="theme"]');
 
 let monacoApi = null;
 let monacoEditor = null;
+const darkSchemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
 let pendingSelectionContext = null;
 let pendingHighlightText = null;
 
@@ -130,7 +136,7 @@ function renderTrackedChanges() {
         if (["PRE", "TABLE"].includes(node.tagName)) {
           node.classList.add("changed-block-marker");
           const badge = document.createElement("div");
-          badge.className = "text-xs text-[#d29922] font-medium mb-1";
+          badge.className = "text-xs text-review-warning font-medium mb-1";
           badge.textContent = change.type === "insert" ? "▲ Added" : "◉ Changed";
           node.parentNode.insertBefore(badge, node);
         } else {
@@ -154,12 +160,12 @@ function renderTrackedChanges() {
       const wrapper = document.createElement("div");
       wrapper.className = "opacity-60";
       const label = document.createElement("div");
-      label.className = "text-xs text-[#f85149] font-medium mb-1";
+      label.className = "text-xs text-review-danger font-medium mb-1";
       label.textContent = "▼ Removed";
       wrapper.appendChild(label);
       const del = document.createElement("del");
       del.style.textDecoration = "line-through";
-      del.style.color = "#f85149";
+      del.style.color = "var(--color-review-danger)";
       del.appendChild(origNode.cloneNode(true));
       wrapper.appendChild(del);
       deletions.push({ insertAfter: change.origBlockIndex, el: wrapper });
@@ -183,13 +189,7 @@ function renderTrackedChanges() {
 function extractBlockTexts(html) {
   const container = document.createElement("div");
   container.innerHTML = html;
-  const blocks = [];
-  for (const sel of ["p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote", "pre", "table", "dl", "dd"]) {
-    for (const node of container.querySelectorAll(sel)) {
-      blocks.push(node.textContent.trim());
-    }
-  }
-  return blocks;
+  return Array.from(container.querySelectorAll("p, h1, h2, h3, h4, h5, h6, li, blockquote, pre, table, dl, dd"), (node) => node.textContent.trim());
 }
 
 function computeBlockChanges(orig, edit) {
@@ -298,7 +298,7 @@ function addSelectionComment() {
   });
   pendingHighlightText = null;
   hideSelectionPopup();
-  renderDocument();
+  renderTrackedChanges();
   renderCommentsSidebar();
 }
 
@@ -317,15 +317,15 @@ function renderOverallComments() {
   overallCommentsList.innerHTML = "";
   for (const comment of state.overallComments) {
     const card = document.createElement("div");
-    card.className = "flex items-start gap-2 bg-[#0d1117] rounded-md border border-review-border p-2";
+    card.className = "flex items-start gap-2 bg-review-bg rounded-md border border-review-border p-2";
     const ta = document.createElement("textarea");
-    ta.className = "scrollbar-thin flex-1 resize-none rounded border border-review-border bg-[#010409] px-2 py-1 text-xs text-review-text outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500";
+    ta.className = "scrollbar-thin flex-1 resize-none rounded border border-review-border bg-review-input px-2 py-1 text-xs text-review-text outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500";
     ta.rows = 2;
     ta.placeholder = "Add a note about the document...";
     ta.value = comment.body;
     ta.addEventListener("input", () => { comment.body = ta.value; });
     const del = document.createElement("button");
-    del.className = "cursor-pointer rounded-md border border-transparent bg-transparent px-2 py-1 text-xs text-review-muted hover:bg-red-500/10 hover:text-red-400 shrink-0";
+    del.className = "cursor-pointer rounded-md border border-transparent bg-transparent px-2 py-1 text-xs text-review-muted hover:bg-red-500/10 hover:text-review-danger shrink-0";
     del.textContent = "×";
     del.title = "Delete note";
     del.addEventListener("click", () => {
@@ -374,19 +374,19 @@ function renderCommentsSidebar() {
     const anchor = c.anchor || {};
     const heading = anchor.headingPath ? escapeHtml(anchor.headingPath) : "";
     const quote = anchor.selectedText ? `"${escapeHtml(anchor.selectedText.slice(0, 80))}"` : "";
-    const statusLabel = isDetached ? ' <span class="text-[#f85149]">(detached)</span>' : "";
+    const statusLabel = isDetached ? ' <span class="text-review-danger">(detached)</span>' : "";
     item.innerHTML = `
       <div class="flex items-center justify-between">
-        <span class="text-xs font-medium text-review-accent">Selection comment${statusLabel}</span>
-        <button data-id="${escapeHtml(c.id)}" class="delete-comment cursor-pointer text-xs text-review-muted hover:text-red-400">×</button>
+        <span class="text-xs font-medium text-review-text">Selection comment${statusLabel}</span>
+        <button data-id="${escapeHtml(c.id)}" class="delete-comment cursor-pointer text-xs text-review-muted hover:text-review-danger">×</button>
       </div>
       ${heading ? `<div class="mt-0.5 text-[10px] text-review-muted">${heading}</div>` : ""}
       ${quote ? `<div class="mt-0.5 text-[10px] text-review-muted italic">${quote}</div>` : ""}
-      <textarea data-comment-id="${escapeHtml(c.id)}" class="mt-1 scrollbar-thin w-full resize-none rounded border border-review-border bg-[#010409] px-2 py-1 text-xs text-review-text outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500" rows="2" placeholder="Write a comment...">${escapeHtml(c.body)}</textarea>
+      <textarea data-comment-id="${escapeHtml(c.id)}" class="mt-1 scrollbar-thin w-full resize-none rounded border border-review-border bg-review-input px-2 py-1 text-xs text-review-text outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500" rows="2" placeholder="Write a comment...">${escapeHtml(c.body)}</textarea>
     `;
     item.querySelector(".delete-comment").addEventListener("click", () => {
       state.selectionComments = state.selectionComments.filter((sc) => sc.id !== c.id);
-      renderDocument();
+      renderTrackedChanges();
       renderCommentsSidebar();
     });
     item.querySelector("textarea").addEventListener("input", (e) => { c.body = e.target.value; });
@@ -409,11 +409,10 @@ function setupMonacoEditor() {
   window.require(["vs/editor/editor.main"], function () {
     monacoApi = window.monaco;
     monacoApi.editor.defineTheme("review-dark", { base: "vs-dark", inherit: true, rules: [], colors: { "editor.background": "#0d1117" } });
-    monacoApi.editor.setTheme("review-dark");
+    applyMonacoTheme();
     monacoEditor = monacoApi.editor.create(monacoEditorContainer, {
       value: state.editedContent || state.originalContent,
       language: "markdown",
-      theme: "review-dark",
       automaticLayout: true,
       minimap: { enabled: false },
       scrollBeyondLastLine: false,
@@ -425,6 +424,18 @@ function setupMonacoEditor() {
     monacoEditor.focus();
   });
 }
+
+function applyMonacoTheme() {
+  const dark = state.theme === "system" ? darkSchemeQuery.matches : state.theme === "dark";
+  monacoApi?.editor.setTheme(dark ? "review-dark" : "vs");
+}
+
+function applyTheme() {
+  document.documentElement.style.colorScheme = state.theme === "system" ? "light dark" : state.theme;
+  applyMonacoTheme();
+}
+
+darkSchemeQuery.addEventListener("change", applyMonacoTheme);
 
 function saveRawEdits() {
   const newContent = monacoEditor ? monacoEditor.getValue() : state.editedContent || state.originalContent;
@@ -440,7 +451,7 @@ function exitRawEditMode() {
   showDiffButton.classList.toggle("hidden", !state.editedContent);
   const toolbar = document.getElementById("monaco-toolbar");
   if (toolbar) toolbar.classList.add("hidden");
-  if (state.editedContent) { renderTrackedChanges(); reanchorAfterEdit(); } else { renderDocument(); }
+  reanchorAfterEdit();
 }
 
 function reanchorAfterEdit() {
@@ -457,7 +468,7 @@ function reanchorAfterEdit() {
     c.anchorStatus = (words.length > 0 && matched / words.length >= 0.6) ? "attached" : "detached";
   }
   renderCommentsSidebar();
-  renderDocument();
+  renderTrackedChanges();
 }
 
 function originalContentText() {
@@ -591,7 +602,7 @@ editRawButton.addEventListener("click", () => {
     toolbar = document.createElement("div");
     toolbar.id = "monaco-toolbar";
     toolbar.className = "flex items-center justify-between border-b border-review-border bg-review-panel px-4 py-2 shrink-0";
-    toolbar.innerHTML = `<span class="text-xs font-medium text-review-text">Editing raw Markdown</span><div class="flex gap-2"><button id="save-raw-button" class="cursor-pointer rounded-md border border-[rgba(240,246,252,0.1)] bg-[#238636] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#2ea043]">Save & return</button><button id="cancel-raw-button" class="cursor-pointer rounded-md border border-review-border bg-review-panel px-3 py-1.5 text-xs font-medium text-review-text hover:bg-[#21262d]">Cancel</button></div>`;
+    toolbar.innerHTML = `<span class="text-xs font-medium text-review-text">Editing raw Markdown</span><div class="flex gap-2"><button id="save-raw-button" class="cursor-pointer rounded-md border border-[rgba(240,246,252,0.1)] bg-[#238636] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#2ea043]">Save & return</button><button id="cancel-raw-button" class="cursor-pointer rounded-md border border-review-border bg-review-panel px-3 py-1.5 text-xs font-medium text-review-text hover:bg-review-hover">Cancel</button></div>`;
     monacoEditorContainer.parentNode.insertBefore(toolbar, monacoEditorContainer);
     toolbar.querySelector("#save-raw-button").addEventListener("click", saveRawEdits);
     toolbar.querySelector("#cancel-raw-button").addEventListener("click", exitRawEditMode);
@@ -608,11 +619,23 @@ showDiffButton.addEventListener("click", () => {
 
 closeDiffModal.addEventListener("click", () => diffModal.classList.add("hidden"));
 diffModal.addEventListener("mousedown", (e) => { if (e.target === diffModal) diffModal.classList.add("hidden"); });
+settingsButton.addEventListener("click", () => settingsModal.classList.remove("hidden"));
+closeSettingsModal.addEventListener("click", () => settingsModal.classList.add("hidden"));
+settingsModal.addEventListener("mousedown", (e) => { if (e.target === settingsModal) settingsModal.classList.add("hidden"); });
+for (const input of themeInputs) {
+  input.checked = input.value === state.theme;
+  input.addEventListener("change", () => {
+    state.theme = input.value;
+    applyTheme();
+    window.glimpse?.send({ type: "settings", payload: { theme: state.theme } });
+  });
+}
 submitButton.addEventListener("click", submitReview);
 cancelButton.addEventListener("click", cancelReview);
 
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
+    if (!settingsModal.classList.contains("hidden")) { settingsModal.classList.add("hidden"); return; }
     if (!diffModal.classList.contains("hidden")) { diffModal.classList.add("hidden"); return; }
     if (state.editing) { exitRawEditMode(); return; }
   }
@@ -625,5 +648,6 @@ document.addEventListener("keydown", (e) => {
 
 docTitleEl.textContent = `doc review: ${state.filename || ""}`;
 docPathEl.textContent = state.docPath || "";
+applyTheme();
 renderDocument();
 editRawButton.classList.remove("hidden");

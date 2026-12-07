@@ -23,6 +23,7 @@ import { open } from "glimpseui";
 import { buildDocReviewHtml } from "../src/doc-review/ui.js";
 import { composeDocReviewPrompt } from "../src/doc-review/prompt.js";
 import { computeDiff } from "../src/doc-review/markdown.js";
+import { readSettings, writeSettings } from "../src/doc-review/settings.js";
 
 const HELP = `doc-review — open a native document review window for Markdown documents.
 
@@ -120,6 +121,7 @@ async function main() {
     originalContent,
     docPath,
     filename,
+    settings: readSettings(),
   });
 
   const win = open(html, {
@@ -140,6 +142,14 @@ async function main() {
     };
     const onMessage = (data) => {
       const message = data;
+      if (message?.type === "settings") {
+        try {
+          writeSettings(message.payload || {});
+        } catch (err) {
+          log(`Could not save settings: ${err.message}`);
+        }
+        return;
+      }
       if (message?.type === "submit" || message?.type === "cancel") {
         settle(message);
       }
