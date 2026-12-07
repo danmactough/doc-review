@@ -44,7 +44,7 @@ const settingsModal = document.getElementById("settings-modal");
 const closeSettingsModal = document.getElementById("close-settings-modal");
 const linkMenu = document.getElementById("link-menu");
 const copyLinkButton = document.getElementById("copy-link-button");
-const toast = document.getElementById("toast");
+const linkStatus = document.getElementById("link-status");
 const themeInputs = document.querySelectorAll('input[name="theme"]');
 
 let monacoApi = null;
@@ -53,7 +53,9 @@ const darkSchemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
 let pendingSelectionContext = null;
 let pendingHighlightText = null;
 let contextMenuHref = "";
-let toastTimeout = null;
+let hoveredHref = "";
+let copiedMessage = "";
+let copiedTimeout = null;
 
 // --------------------------------------------------------------------------
 // Markdown rendering
@@ -692,14 +694,19 @@ async function copyLink(href) {
   if (!copied) {
     copied = await navigator.clipboard?.writeText(href).then(() => true, () => false);
   }
-  showToast(copied ? `Link copied: ${href}` : `Could not copy link: ${href}`);
+  copiedMessage = copied ? `Link copied: ${href}` : `Could not copy link: ${href}`;
+  updateLinkStatus();
+  clearTimeout(copiedTimeout);
+  copiedTimeout = setTimeout(() => {
+    copiedMessage = "";
+    updateLinkStatus();
+  }, 2500);
 }
 
-function showToast(message) {
-  toast.textContent = message;
-  toast.classList.remove("hidden");
-  clearTimeout(toastTimeout);
-  toastTimeout = setTimeout(() => toast.classList.add("hidden"), 2500);
+function updateLinkStatus() {
+  const message = copiedMessage || hoveredHref;
+  linkStatus.textContent = message;
+  linkStatus.classList.toggle("hidden", !message);
 }
 
 // --------------------------------------------------------------------------
@@ -757,6 +764,16 @@ renderedContentEl.addEventListener("contextmenu", (e) => {
   linkMenu.classList.remove("hidden");
   linkMenu.style.left = `${Math.min(e.clientX, window.innerWidth - linkMenu.offsetWidth - 8)}px`;
   linkMenu.style.top = `${Math.min(e.clientY, window.innerHeight - linkMenu.offsetHeight - 8)}px`;
+});
+
+renderedContentEl.addEventListener("mouseover", (e) => {
+  const link = e.target.closest("a");
+  hoveredHref = link ? linkHref(link) : "";
+  updateLinkStatus();
+});
+renderedContentEl.addEventListener("mouseleave", () => {
+  hoveredHref = "";
+  updateLinkStatus();
 });
 
 copyLinkButton.addEventListener("click", () => {
