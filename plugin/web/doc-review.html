@@ -7,6 +7,8 @@
 <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
 <script src="https://cdn.jsdelivr.net/npm/markdown-it@14.1.0/dist/markdown-it.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@12.3.0/dist/mermaid.min.js"></script>
 <style type="text/tailwindcss">
   @theme static {
     --color-review-bg: light-dark(#ffffff, #0d1117);
@@ -42,6 +44,9 @@
   .doc-content h3 { font-size: 1.15em; }
   .doc-content p { margin: 0.75em 0; color: var(--color-review-text); line-height: 1.6; }
   .doc-content ul, .doc-content ol { padding-left: 2em; margin: 0.5em 0; color: var(--color-review-text); }
+  .doc-content ul { list-style: disc; }
+  .doc-content ol { list-style: decimal; }
+  .doc-content ul ul { list-style: circle; }
   .doc-content li { margin: 0.25em 0; }
   .doc-content code {
     background: var(--color-review-panel); border: 1px solid var(--color-review-border); border-radius: 4px;
@@ -52,6 +57,22 @@
     padding: 16px; overflow-x: auto; margin: 1em 0;
   }
   .doc-content pre code { background: none; border: none; padding: 0; }
+  .hljs-comment, .hljs-quote { color: light-dark(#59636e, #7f8ea3); font-style: italic; }
+  .hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-doctag, .hljs-meta .hljs-keyword { color: light-dark(#8250df, #c792ea); }
+  .hljs-string, .hljs-regexp, .hljs-meta .hljs-string { color: light-dark(#116329, #a5d6a7); }
+  .hljs-number, .hljs-symbol, .hljs-bullet, .hljs-variable, .hljs-template-variable { color: light-dark(#953800, #f9a870); }
+  .hljs-title, .hljs-title.function_, .hljs-section { color: light-dark(#0550ae, #82aaff); }
+  .hljs-title.class_, .hljs-type, .hljs-built_in { color: light-dark(#7d4e00, #ffcb6b); }
+  .hljs-attr, .hljs-attribute, .hljs-property, .hljs-meta { color: light-dark(#0a6c74, #89ddff); }
+  .hljs-name, .hljs-tag, .hljs-selector-id, .hljs-selector-class { color: light-dark(#a40e26, #f07178); }
+  .hljs-params, .hljs-subst { color: light-dark(#1f2328, #e2e8f0); }
+  .hljs-deletion { color: light-dark(#a40e26, #ff8a80); background: #ff52521f; }
+  .hljs-addition { color: light-dark(#116329, #a5d6a7); background: #4caf501f; }
+  .hljs-emphasis { font-style: italic; }
+  .hljs-strong { font-weight: 700; }
+  .doc-content .mermaid-diagram { margin: 1em 0; overflow-x: auto; }
+  .mermaid-diagram svg { margin: 0 auto; }
+  .doc-content .mermaid-diagram p { margin: 0; color: inherit; line-height: inherit; }
   .doc-content blockquote {
     border-left: 3px solid var(--color-review-border); padding-left: 1em; color: var(--color-review-muted); margin: 1em 0;
   }
@@ -86,12 +107,17 @@
       <span id="doc-path" class="text-xs text-review-muted truncate max-w-[400px]"></span>
     </div>
     <div class="flex items-center gap-2">
-      <button id="settings-button" class="cursor-pointer rounded-md border border-review-border bg-review-panel px-3 py-1.5 text-xs font-medium text-review-text hover:bg-review-hover">Settings</button>
       <button id="overall-comment-button" class="cursor-pointer rounded-md border border-review-border bg-review-panel px-3 py-1.5 text-xs font-medium text-review-text hover:bg-review-hover">Document comment</button>
       <button id="edit-raw-button" class="hidden cursor-pointer rounded-md border border-review-border bg-review-panel px-3 py-1.5 text-xs font-medium text-review-text hover:bg-review-hover">Edit raw</button>
       <button id="show-diff-button" class="hidden cursor-pointer rounded-md border border-review-border bg-review-panel px-3 py-1.5 text-xs font-medium text-review-text hover:bg-review-hover">View raw diff</button>
       <button id="submit-button" class="cursor-pointer rounded-md border border-[rgba(240,246,252,0.1)] bg-[#238636] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#2ea043]">Submit</button>
       <button id="cancel-button" class="cursor-pointer rounded-md border border-review-border bg-review-panel px-3 py-1.5 text-xs font-medium text-review-text hover:bg-review-hover">Cancel</button>
+      <button id="settings-button" title="Settings" aria-label="Settings" class="cursor-pointer rounded-md border border-review-border bg-review-panel p-1.5 text-review-text hover:bg-review-hover">
+        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="3"/>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+        </svg>
+      </button>
     </div>
   </div>
 
@@ -166,6 +192,12 @@
     </div>
   </div>
 </div>
+
+<div id="link-menu" class="hidden fixed z-50 rounded-md border border-review-border bg-review-panel p-1 shadow-xl">
+  <button id="copy-link-button" class="cursor-pointer rounded px-3 py-1 text-xs text-review-text hover:bg-review-hover">Copy link</button>
+</div>
+
+<div id="toast" role="status" class="hidden fixed bottom-4 left-1/2 z-50 max-w-[90vw] -translate-x-1/2 truncate rounded-md border border-review-border bg-review-panel px-3 py-2 text-xs text-review-text shadow-xl"></div>
 
 <span id="doc-review-data" class="hidden">__INLINE_DATA__</span>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.52.2/min/vs/loader.min.js"></script>

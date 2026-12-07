@@ -46,8 +46,8 @@ The dispatcher writes a single line of stdout. Status / progress messages are on
 
 When you receive the FEEDBACK_FILE, follow these steps:
 
-1. **Apply the edited Markdown** from the feedback to the reviewed document file. This is the user's direct edits and should be treated as accepted.
-2. **Check for changed-on-disk warning.** If the feedback includes `WARNING: file changed during review`, reconcile the edited Markdown against the current file contents instead of blindly replacing the file.
+1. **Apply the diff** from the feedback's `## Diff` section to the reviewed document file. These are the user's direct edits and should be treated as accepted. If the section says `No changes.`, skip this step.
+2. **Check for changed-on-disk warning.** If the feedback includes `WARNING: This file changed on disk during review`, reconcile the diff against the current file contents instead of applying it blindly.
 3. **Address each comment.** Edit the document to incorporate each item. Selection comments quote the relevant text — find it in the document and apply the suggested change.
 4. **If a comment conflicts with an already-applied edit,** preserve the edit and adjust around the comment if possible. If impossible, report the conflict to the user.
 5. **Report any unresolved conflicts** to the user so they can follow up.

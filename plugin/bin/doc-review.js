@@ -182,7 +182,7 @@ async function main() {
   // Process submit
   const payload = terminalMessage.payload || {};
 
-  const editedContent = payload.editedContent || originalContent;
+  const editedContent = payload.editedContent ?? originalContent;
   const diff = payload.diff || computeDiff(originalContent, editedContent);
 
   // Check if document changed on disk

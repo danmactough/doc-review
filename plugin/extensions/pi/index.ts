@@ -1,10 +1,12 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 
+import { fileURLToPath } from "node:url";
+
 export default function (pi: ExtensionAPI) {
   async function reviewDocument(rawArgs: string, ctx: ExtensionCommandContext): Promise<void> {
     const args = rawArgs.trim();
-    const docReviewBin = new URL("../../bin/doc-review.js", import.meta.url).pathname;
-    const argv = args.length > 0 ? [docReviewBin, ...args.split(/\s+/)] : [docReviewBin];
+    const docReviewBin = fileURLToPath(new URL("../../bin/doc-review.js", import.meta.url));
+    const argv = args.length > 0 ? [docReviewBin, args] : [docReviewBin];
 
     let stdout = "";
     let stderr = "";
@@ -14,7 +16,7 @@ export default function (pi: ExtensionAPI) {
       const result = await pi.exec("node", argv, { cwd: ctx.cwd });
       stdout = result.stdout ?? "";
       stderr = result.stderr ?? "";
-      exitCode = result.exitCode ?? 0;
+      exitCode = result.code;
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
       ctx.ui.notify(`doc-review failed: ${message}`, "error");

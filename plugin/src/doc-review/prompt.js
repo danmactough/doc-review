@@ -19,7 +19,7 @@ export function composeDocReviewPrompt({
   lines.push(`Status: ${changedOnDisk ? "changed-on-disk-warning" : "clean"}`);
   if (changedOnDisk) {
     lines.push("");
-    lines.push("WARNING: This file changed on disk during review. Reconcile the edited Markdown against the current file contents instead of blindly replacing it.");
+    lines.push("WARNING: This file changed on disk during review. Reconcile the diff against the current file contents instead of applying it blindly.");
   }
   lines.push("");
 

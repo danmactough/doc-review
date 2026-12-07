@@ -42,6 +42,9 @@ const closeDiffModal = document.getElementById("close-diff-modal");
 const settingsButton = document.getElementById("settings-button");
 const settingsModal = document.getElementById("settings-modal");
 const closeSettingsModal = document.getElementById("close-settings-modal");
+const linkMenu = document.getElementById("link-menu");
+const copyLinkButton = document.getElementById("copy-link-button");
+const toast = document.getElementById("toast");
 const themeInputs = document.querySelectorAll('input[name="theme"]');
 
 let monacoApi = null;
@@ -49,6 +52,8 @@ let monacoEditor = null;
 const darkSchemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
 let pendingSelectionContext = null;
 let pendingHighlightText = null;
+let contextMenuHref = "";
+let toastTimeout = null;
 
 // --------------------------------------------------------------------------
 // Markdown rendering
@@ -56,7 +61,14 @@ let pendingHighlightText = null;
 
 function renderMarkdown(md) {
   if (!window.markdownit) return `<pre class="text-review-text">${escapeHtml(md)}</pre>`;
-  const mdInstance = window.markdownit({ html: true, linkify: true, breaks: false });
+  const mdInstance = window.markdownit({
+    html: Boolean(window.DOMPurify),
+    linkify: true,
+    breaks: false,
+    // An empty string tells markdown-it to render the block as plain escaped text.
+    highlight: (code, language) =>
+      window.hljs?.getLanguage(language) ? window.hljs.highlight(code, { language }).value : "",
+  });
   let html = mdInstance.render(md);
   if (window.DOMPurify) {
     html = window.DOMPurify.sanitize(html, {
@@ -66,47 +78,130 @@ function renderMarkdown(md) {
   return html;
 }
 
+function currentContent() {
+  return state.editedContent ?? state.originalContent;
+}
+
 function renderDocument() {
-  const content = state.editedContent || state.originalContent;
+  const content = currentContent();
   renderedContentEl.innerHTML = renderMarkdown(content);
   applyCommentHighlights();
+  renderMermaidDiagrams();
+}
+
+// Rendering is cached because the document is re-rendered on every text selection,
+// and queued because Mermaid's theme is global configuration.
+const mermaidSvgs = new Map();
+let mermaidQueue = Promise.resolve();
+let mermaidRenderCount = 0;
+
+function renderMermaidDiagrams() {
+  if (!window.mermaid) return;
+  const theme = isDarkTheme() ? "dark" : "default";
+
+  for (const code of renderedContentEl.querySelectorAll("pre > code.language-mermaid")) {
+    const pre = code.parentElement;
+    const source = code.textContent;
+    const key = `${theme}\n${source}`;
+    const show = () => {
+      const diagram = document.createElement("div");
+      diagram.className = `mermaid-diagram ${pre.className}`;
+      diagram.innerHTML = mermaidSvgs.get(key);
+      pre.replaceWith(diagram);
+    };
+
+    if (mermaidSvgs.has(key)) { show(); continue; }
+
+    mermaidQueue = mermaidQueue
+      .then(async () => {
+        if (!mermaidSvgs.has(key)) {
+          window.mermaid.initialize({ startOnLoad: false, securityLevel: "strict", suppressErrorRendering: true, theme });
+          const { svg } = await window.mermaid.render(`mermaid-${++mermaidRenderCount}`, source);
+          mermaidSvgs.set(key, svg);
+        }
+        if (pre.isConnected) show();
+      })
+      // An invalid diagram stays on screen as its source.
+      .catch((error) => console.warn("Mermaid rendering failed", error));
+  }
 }
 
 function applyCommentHighlights() {
   for (const c of state.selectionComments) {
     if (c.anchorStatus === "attached" && c.anchor?.selectedText) {
-      highlightTextInDOM(renderedContentEl, c.anchor.selectedText);
+      highlightTextInDOM({ root: renderedContentEl, text: c.anchor.selectedText, occurrence: c.anchor.occurrence });
     }
   }
   if (pendingHighlightText) {
-    highlightTextInDOM(renderedContentEl, pendingHighlightText, "comment-highlight-pending");
+    highlightTextInDOM({ root: renderedContentEl, text: pendingHighlightText, occurrence: pendingSelectionContext?.occurrence, className: "comment-highlight-pending" });
   }
 }
 
-function highlightTextInDOM(root, text, className) {
-  if (!root || !text) return;
-  className = className || "comment-highlight";
-
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null, false);
+function textNodesOutsideDiagrams(root) {
+  // Wrapping text inside a diagram's SVG in a span would make that text disappear.
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, (node) =>
+    node.parentElement?.closest("svg") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT);
   const nodes = [];
-  while (walker.nextNode()) nodes.push(walker.currentNode);
+  let fullText = "";
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    nodes.push({ node, start: fullText.length });
+    fullText += node.textContent;
+  }
+  return { nodes, fullText };
+}
 
-  for (const node of nodes) {
-    const idx = node.textContent.toLowerCase().indexOf(text.toLowerCase());
-    if (idx === -1) continue;
-    if (node.parentElement?.classList.contains(className)) continue;
+function stripWhitespace(text) {
+  return text.replace(/\s/g, "");
+}
 
-    const parent = node.parentElement;
+// A selection's line breaks and tabs between blocks differ from the DOM's whitespace,
+// so matching ignores whitespace and maps each match back to offsets in fullText.
+function findMatches(fullText, text) {
+  const offsets = [];
+  let compact = "";
+  for (let i = 0; i < fullText.length; i++) {
+    if (/\s/.test(fullText[i])) continue;
+    for (const char of fullText[i].toLowerCase()) {
+      compact += char;
+      offsets.push(i);
+    }
+  }
+  const needle = stripWhitespace(text).toLowerCase();
+  const matches = [];
+  if (!needle) return matches;
+  for (let i = compact.indexOf(needle); i !== -1; i = compact.indexOf(needle, i + 1)) {
+    matches.push({ start: offsets[i], end: offsets[i + needle.length - 1] + 1 });
+  }
+  return matches;
+}
+
+function highlightTextInDOM({ root, text, occurrence = 0, className = "comment-highlight" }) {
+  if (!root || !text) return;
+  // Syntax highlighting splits code into many text nodes, so a match can span several.
+  const { nodes, fullText } = textNodesOutsideDiagrams(root);
+  const matches = findMatches(fullText, text);
+  // Edits can remove earlier occurrences.
+  const match = matches[occurrence] ?? matches[0];
+  if (!match) return;
+
+  for (const { node, start } of nodes) {
+    const from = Math.max(match.start - start, 0);
+    const to = Math.min(match.end - start, node.textContent.length);
+    if (from >= to) continue;
+    // The line breaks between blocks, list items and table rows are not worth marking.
+    const part = node.textContent.slice(from, to);
+    if (part.includes("\n") && !part.trim()) continue;
+
     const frag = document.createDocumentFragment();
-    if (idx > 0) frag.appendChild(document.createTextNode(node.textContent.slice(0, idx)));
+    if (from > 0) frag.appendChild(document.createTextNode(node.textContent.slice(0, from)));
     const span = document.createElement("span");
     span.className = className;
-    span.textContent = node.textContent.slice(idx, idx + text.length);
+    span.textContent = node.textContent.slice(from, to);
     frag.appendChild(span);
-    const after = node.textContent.slice(idx + text.length);
+    const after = node.textContent.slice(to);
     if (after) frag.appendChild(document.createTextNode(after));
-    parent.replaceChild(frag, node);
-    break;
+    node.parentElement.replaceChild(frag, node);
   }
 }
 
@@ -115,8 +210,7 @@ function highlightTextInDOM(root, text, className) {
 // --------------------------------------------------------------------------
 
 function renderTrackedChanges() {
-  if (!state.editedContent) { renderDocument(); return; }
-  if (state.editedContent === state.originalContent) { renderDocument(); return; }
+  if (state.editedContent === null) { renderDocument(); return; }
 
   const origHtml = renderMarkdown(state.originalContent);
   const editHtml = renderMarkdown(state.editedContent);
@@ -184,6 +278,7 @@ function renderTrackedChanges() {
 
   renderedContentEl.innerHTML = container.innerHTML;
   applyCommentHighlights();
+  renderMermaidDiagrams();
 }
 
 function extractBlockTexts(html) {
@@ -231,13 +326,26 @@ function wrapChanges(node) {
 // --------------------------------------------------------------------------
 
 function getHeadingPath(node) {
-  const parts = [];
-  let current = node.parentElement;
-  while (current && current !== renderedContentEl && current !== document.body) {
-    if (/^H[1-6]$/.test(current.tagName)) parts.unshift(current.textContent.trim());
-    current = current.parentElement;
+  const path = [];
+  for (const heading of renderedContentEl.querySelectorAll("h1, h2, h3, h4, h5, h6")) {
+    const precedes = heading.contains(node) || heading.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING;
+    if (!precedes || heading.closest("del")) continue;
+    const level = Number(heading.tagName[1]);
+    while (path.length && path.at(-1).level >= level) path.pop();
+    path.push({ level, text: heading.textContent.trim() });
   }
-  return parts.join(" > ");
+  return path.map((h) => h.text).join(" > ");
+}
+
+function getOccurrence(range, text) {
+  const { nodes, fullText } = textNodesOutsideDiagrams(renderedContentEl);
+  // A selection can start on an element, so look for the first text node it reaches.
+  const first = nodes.find(({ node }) => range.comparePoint(node, node.length) > 0);
+  if (!first) return 0;
+  const selectionStart = first.start + (first.node === range.startContainer ? range.startOffset : 0);
+  const matches = findMatches(fullText, text);
+  const index = matches.findIndex((match) => match.end > selectionStart);
+  return Math.max(index, 0);
 }
 
 function getNearestBlockText(node) {
@@ -259,6 +367,7 @@ function getSelectionContext() {
   const fullText = range.startContainer.textContent || "";
   return {
     selectedText: text,
+    occurrence: getOccurrence(range, text),
     beforeText: fullText.slice(Math.max(0, range.startOffset - 60), range.startOffset).trim(),
     afterText: fullText.slice(range.endOffset, range.endOffset + 60).trim(),
     headingPath: getHeadingPath(range.startContainer),
@@ -266,23 +375,21 @@ function getSelectionContext() {
   };
 }
 
-function wouldOverlap(text, headingPath) {
-  const textLower = text.toLowerCase();
-  const headingLower = (headingPath || "").toLowerCase();
-  for (const c of state.selectionComments) {
-    const eText = (c.anchor?.selectedText || "").toLowerCase();
-    const eHeading = (c.anchor?.headingPath || "").toLowerCase();
-    if (eText === textLower && eHeading === headingLower) continue;
-    if (textLower.includes(eText) || eText.includes(textLower)) return true;
-  }
-  return false;
+function wouldOverlap({ selectedText, headingPath, occurrence }) {
+  const text = selectedText.toLowerCase();
+  return state.selectionComments.some(({ anchor }) => {
+    const other = anchor.selectedText.toLowerCase();
+    if (anchor.headingPath !== headingPath) return false;
+    if (other === text) return anchor.occurrence === occurrence;
+    return text.includes(other) || other.includes(text);
+  });
 }
 
 function addSelectionComment() {
   if (!pendingSelectionContext) return;
   const ctx = pendingSelectionContext;
 
-  if (wouldOverlap(ctx.selectedText, ctx.headingPath)) {
+  if (wouldOverlap(ctx)) {
     const btn = addSelectionCommentButton;
     btn.textContent = "Overlaps!";
     btn.style.background = "#da3633";
@@ -313,7 +420,7 @@ function addOverallComment() {
 }
 
 function renderOverallComments() {
-  overallCommentsBar.classList.remove("hidden");
+  overallCommentsBar.classList.toggle("hidden", state.overallComments.length === 0);
   overallCommentsList.innerHTML = "";
   for (const comment of state.overallComments) {
     const card = document.createElement("div");
@@ -345,8 +452,9 @@ function renderOverallComments() {
 
 function showSelectionPopup(x, y) {
   selectionPopup.classList.remove("hidden");
-  selectionPopup.style.left = `${x}px`;
-  selectionPopup.style.top = `${y}px`;
+  const { offsetWidth, offsetHeight } = selectionPopup;
+  selectionPopup.style.left = `${Math.max(8, Math.min(x, window.innerWidth - offsetWidth - 8))}px`;
+  selectionPopup.style.top = `${Math.max(8, Math.min(y, window.innerHeight - offsetHeight - 8))}px`;
 }
 
 function hideSelectionPopup() {
@@ -354,7 +462,7 @@ function hideSelectionPopup() {
   if (selectionCommentInput) selectionCommentInput.value = "";
   pendingSelectionContext = null;
   pendingHighlightText = null;
-  if (state.editedContent) renderTrackedChanges(); else renderDocument();
+  renderTrackedChanges();
 }
 
 // --------------------------------------------------------------------------
@@ -400,7 +508,7 @@ function renderCommentsSidebar() {
 
 function setupMonacoEditor() {
   if (monacoApi && monacoEditor) {
-    monacoEditor.setValue(state.editedContent || state.originalContent);
+    monacoEditor.setValue(currentContent());
     monacoEditor.focus();
     return;
   }
@@ -411,7 +519,7 @@ function setupMonacoEditor() {
     monacoApi.editor.defineTheme("review-dark", { base: "vs-dark", inherit: true, rules: [], colors: { "editor.background": "#0d1117" } });
     applyMonacoTheme();
     monacoEditor = monacoApi.editor.create(monacoEditorContainer, {
-      value: state.editedContent || state.originalContent,
+      value: currentContent(),
       language: "markdown",
       automaticLayout: true,
       minimap: { enabled: false },
@@ -425,9 +533,12 @@ function setupMonacoEditor() {
   });
 }
 
+function isDarkTheme() {
+  return state.theme === "system" ? darkSchemeQuery.matches : state.theme === "dark";
+}
+
 function applyMonacoTheme() {
-  const dark = state.theme === "system" ? darkSchemeQuery.matches : state.theme === "dark";
-  monacoApi?.editor.setTheme(dark ? "review-dark" : "vs");
+  monacoApi?.editor.setTheme(isDarkTheme() ? "review-dark" : "vs");
 }
 
 function applyTheme() {
@@ -435,10 +546,13 @@ function applyTheme() {
   applyMonacoTheme();
 }
 
-darkSchemeQuery.addEventListener("change", applyMonacoTheme);
+darkSchemeQuery.addEventListener("change", () => {
+  applyMonacoTheme();
+  renderTrackedChanges();
+});
 
 function saveRawEdits() {
-  const newContent = monacoEditor ? monacoEditor.getValue() : state.editedContent || state.originalContent;
+  const newContent = monacoEditor ? monacoEditor.getValue() : currentContent();
   state.editedContent = newContent === state.originalContent ? null : newContent;
   exitRawEditMode();
 }
@@ -448,21 +562,20 @@ function exitRawEditMode() {
   docContentEl.classList.remove("hidden");
   monacoEditorContainer.classList.add("hidden");
   editRawButton.classList.remove("hidden");
-  showDiffButton.classList.toggle("hidden", !state.editedContent);
+  showDiffButton.classList.toggle("hidden", state.editedContent === null);
   const toolbar = document.getElementById("monaco-toolbar");
   if (toolbar) toolbar.classList.add("hidden");
   reanchorAfterEdit();
 }
 
 function reanchorAfterEdit() {
-  const editedText = renderedContentEl.textContent || "";
-  const origText = originalContentText();
+  const editedText = renderedText(currentContent());
 
   for (const c of state.selectionComments) {
     if (!c.anchor?.selectedText) { c.anchorStatus = "detached"; continue; }
     const quote = c.anchor.selectedText.trim();
     if (!quote) { c.anchorStatus = "detached"; continue; }
-    if (editedText.includes(quote)) { c.anchorStatus = "attached"; continue; }
+    if (stripWhitespace(editedText).includes(stripWhitespace(quote))) { c.anchorStatus = "attached"; continue; }
     const words = quote.split(/\s+/).filter((w) => w.length > 2);
     const matched = words.filter((w) => editedText.includes(w)).length;
     c.anchorStatus = (words.length > 0 && matched / words.length >= 0.6) ? "attached" : "detached";
@@ -471,9 +584,9 @@ function reanchorAfterEdit() {
   renderTrackedChanges();
 }
 
-function originalContentText() {
+function renderedText(markdown) {
   const c = document.createElement("div");
-  c.innerHTML = renderMarkdown(state.originalContent);
+  c.innerHTML = renderMarkdown(markdown);
   return c.textContent || "";
 }
 
@@ -517,7 +630,7 @@ function buildDiffText(origLines, editLines, lcs) {
   }
   const output = [];
   for (const h of hunks) {
-    output.push(`@@ -${h.origLines.length ? h.origStart : `${h.origStart},0`} +${h.editLines.length ? h.editStart : `${h.editStart},0`} @@`);
+    output.push(`@@ -${h.origStart},${h.origLines.length} +${h.editStart},${h.editLines.length} @@`);
     for (const l of h.origLines) output.push(`-${l}`);
     for (const l of h.editLines) output.push(`+${l}`);
   }
@@ -529,8 +642,9 @@ function buildDiffText(origLines, editLines, lcs) {
 // --------------------------------------------------------------------------
 
 function submitReview() {
-  const editedContent = state.editedContent || state.originalContent;
-  const diff = state.editedContent ? computeUnifiedDiff(state.originalContent, editedContent) : "No changes.";
+  if (state.editing) saveRawEdits();
+  const editedContent = currentContent();
+  const diff = computeUnifiedDiff(state.originalContent, editedContent);
   const payload = {
     type: "submit",
     payload: {
@@ -549,6 +663,46 @@ function cancelReview() {
 }
 
 // --------------------------------------------------------------------------
+// Links
+// --------------------------------------------------------------------------
+
+function linkHref(link) {
+  return link.getAttribute("href") || link.getAttribute("xlink:href") || "";
+}
+
+function hideLinkMenu() {
+  linkMenu.classList.add("hidden");
+}
+
+// navigator.clipboard is missing outside secure contexts, which inline HTML may not be.
+function copyWithSelection(text) {
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.className = "fixed opacity-0";
+  document.body.appendChild(textarea);
+  textarea.select();
+  const copied = document.execCommand("copy");
+  textarea.remove();
+  return copied;
+}
+
+async function copyLink(href) {
+  if (!href) return;
+  let copied = copyWithSelection(href);
+  if (!copied) {
+    copied = await navigator.clipboard?.writeText(href).then(() => true, () => false);
+  }
+  showToast(copied ? `Link copied: ${href}` : `Could not copy link: ${href}`);
+}
+
+function showToast(message) {
+  toast.textContent = message;
+  toast.classList.remove("hidden");
+  clearTimeout(toastTimeout);
+  toastTimeout = setTimeout(() => toast.classList.add("hidden"), 2500);
+}
+
+// --------------------------------------------------------------------------
 // Utility
 // --------------------------------------------------------------------------
 
@@ -564,8 +718,9 @@ function escapeHtml(value) {
 // Event listeners
 // --------------------------------------------------------------------------
 
-docContentEl.addEventListener("mouseup", () => {
-  if (state.editing) return;
+docContentEl.addEventListener("mouseup", (e) => {
+  // WebKit selects the word under a right-click, which must not open the comment popup.
+  if (state.editing || e.button === 2) return;
   if (!selectionPopup.classList.contains("hidden")) return;
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || !sel.rangeCount) return;
@@ -576,13 +731,40 @@ docContentEl.addEventListener("mouseup", () => {
   if (rect.width === 0 && rect.height === 0) return;
   pendingSelectionContext = getSelectionContext();
   pendingHighlightText = text;
-  if (state.editedContent) renderTrackedChanges(); else renderDocument();
-  showSelectionPopup(Math.min(rect.left + rect.width / 2 - 100, docContentEl.clientWidth - 220), rect.bottom + 8);
+  renderTrackedChanges();
+  showSelectionPopup(rect.left + rect.width / 2 - 100, rect.bottom + 8);
 });
 
 document.addEventListener("mousedown", (e) => {
+  if (selectionPopup.classList.contains("hidden")) return;
   if (!selectionPopup.contains(e.target) && e.target !== docContentEl) hideSelectionPopup();
 });
+
+// Following a link would replace the review window and lose all feedback,
+// so a click copies the address instead.
+renderedContentEl.addEventListener("click", (e) => {
+  const link = e.target.closest("a");
+  if (!link) return;
+  e.preventDefault();
+  if (selectionPopup.classList.contains("hidden")) copyLink(linkHref(link));
+});
+
+renderedContentEl.addEventListener("contextmenu", (e) => {
+  const link = e.target.closest("a");
+  if (!link) return;
+  e.preventDefault();
+  contextMenuHref = linkHref(link);
+  linkMenu.classList.remove("hidden");
+  linkMenu.style.left = `${Math.min(e.clientX, window.innerWidth - linkMenu.offsetWidth - 8)}px`;
+  linkMenu.style.top = `${Math.min(e.clientY, window.innerHeight - linkMenu.offsetHeight - 8)}px`;
+});
+
+copyLinkButton.addEventListener("click", () => {
+  hideLinkMenu();
+  copyLink(contextMenuHref);
+});
+document.addEventListener("mousedown", (e) => { if (!linkMenu.contains(e.target)) hideLinkMenu(); });
+docContentEl.addEventListener("scroll", hideLinkMenu);
 
 addSelectionCommentButton.addEventListener("click", addSelectionComment);
 cancelSelectionButton.addEventListener("click", hideSelectionPopup);
@@ -612,7 +794,7 @@ editRawButton.addEventListener("click", () => {
 });
 
 showDiffButton.addEventListener("click", () => {
-  if (!state.editedContent) return;
+  if (state.editedContent === null) return;
   diffContent.textContent = computeUnifiedDiff(state.originalContent, state.editedContent);
   diffModal.classList.remove("hidden");
 });
@@ -627,6 +809,7 @@ for (const input of themeInputs) {
   input.addEventListener("change", () => {
     state.theme = input.value;
     applyTheme();
+    renderTrackedChanges();
     window.glimpse?.send({ type: "settings", payload: { theme: state.theme } });
   });
 }
@@ -635,11 +818,17 @@ cancelButton.addEventListener("click", cancelReview);
 
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
+    if (!linkMenu.classList.contains("hidden")) { hideLinkMenu(); return; }
     if (!settingsModal.classList.contains("hidden")) { settingsModal.classList.add("hidden"); return; }
     if (!diffModal.classList.contains("hidden")) { diffModal.classList.add("hidden"); return; }
-    if (state.editing) { exitRawEditMode(); return; }
+    if (!selectionPopup.classList.contains("hidden")) { hideSelectionPopup(); return; }
+    // Escape must not discard edits. The Cancel button does that explicitly.
+    if (state.editing && monacoEditor?.getValue() === currentContent()) { exitRawEditMode(); return; }
   }
-  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") submitReview();
+  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+    if (selectionPopup.classList.contains("hidden")) submitReview();
+    else addSelectionComment();
+  }
 });
 
 // --------------------------------------------------------------------------
